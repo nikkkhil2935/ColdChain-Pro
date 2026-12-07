@@ -115,10 +115,10 @@ def receive_data():
                 shelf_life_consumed = time_elapsed_days * avg_degradation
                 
                 # Final RSL = base - consumed
-                predicted_rsl_py = max(0.1, base_shelf_life - shelf_life_consumed)
+                predicted_rsl_py = max(0.0, base_shelf_life - shelf_life_consumed)
                 
                 # Clamp to reasonable range (0.1 to 30 days)
-                predicted_rsl_py = float(max(0.1, min(30.0, predicted_rsl_py)))
+                predicted_rsl_py = float(max(0.0, min(30.0, predicted_rsl_py)))
                 
                 # Update RSL in the *last* history entry
                 history[-1]['rsl'] = round(predicted_rsl_py, 2)
@@ -141,11 +141,11 @@ def receive_data():
                                          'min_temp_last_6h', 'time_above_critical', 'journey_time_hours']
                         feature_values = pd.DataFrame([current_features], columns=feature_order)
                         predicted_rsl_np = model.predict(feature_values)[0]
-                        predicted_rsl_py = float(max(0.1, predicted_rsl_np))
-                        history[-1]['rsl'] = round(predicted_rsl_py, 2)
+                        predicted_rsl_py = float(max(0.0, predicted_rsl_np)) if math.isfinite(predicted_rsl_np) else None
+                        history[-1]['rsl'] = round(predicted_rsl_py, 2) if predicted_rsl_py is not None else None
                     except Exception as model_e:
                         print(f"❌ Model Prediction also failed: {model_e}")
-                        predicted_rsl_py = 15.0  # Safe fallback
+                        predicted_rsl_py = None  # Unavailable; never invent a shelf-life estimate
 
         # 4. --- Determine Status & Log Alerts ---
         current_status = "NORMAL"
