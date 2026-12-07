@@ -9,6 +9,7 @@ import pandas as pd
 import numpy as np
 import os
 import traceback
+import math
 from datetime import datetime
 import pytz  # For timezone handling
 
@@ -20,6 +21,7 @@ CRITICAL_TEMP = 12.0  # Anything above 12°C is critical for cold chain
 ALERT_TEMP_HIGH = 15.0  # High temperature alert (was 25°C)
 ALERT_TEMP_LOW = 3.0  # Low temperature alert (was 15°C, now for freezing risk)
 WINDOW_SIZE_HOURS = 6
+MAX_ALERTS = 200
 HISTORY_MAX_LEN = 200 # ** Increased history size for demo **
 TIMEZONE = 'Asia/Kathmandu'  # Nepal timezone (UTC+5:45)
 # --- ---
@@ -43,6 +45,7 @@ latest_data = { "status": "UNKNOWN" } # Will be populated fully on first data re
 # Store more history for charts/KPIs
 history = [] # Stores {'timestamp': str, 'hours': float, 'temperature': float, 'humidity': float, 'rsl': float or None}
 alert_log = [] # Stores {'start_time': str, 'end_time': str or None, 'type': str, 'peak_value': float}
+reading_count = 0
 current_alert_info = None # Tracks the currently active alert
 # --- ---
 
@@ -51,11 +54,11 @@ current_alert_info = None # Tracks the currently active alert
 @app.route('/api/data', methods=['POST'])
 def receive_data():
     """Receives data, updates history, predicts, calculates KPIs, logs alerts."""
-    global latest_data, history, model, alert_log, current_alert_info
+    global latest_data, history, model, alert_log, current_alert_info, reading_count
     try:
         # 1. --- Get and Validate Input Data ---
-        data = request.get_json()
-        if not data: return jsonify({"error": "Invalid JSON"}), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict): return jsonify({"error": "Invalid JSON"}), 400
         temp = data.get('temp')
         hum = data.get('hum')
         lat = data.get('lat', latest_data.get('lat'))
@@ -64,14 +67,24 @@ def receive_data():
         local_tz = pytz.timezone(TIMEZONE)
         timestamp_iso = datetime.now(local_tz).isoformat() # Record arrival time in local timezone
 
-        if temp is None or not isinstance(temp, (int, float)): return jsonify({"error": "Invalid 'temp'"}), 400
-        if hum is None or not isinstance(hum, (int, float)): return jsonify({"error": "Invalid 'hum'"}), 400
+        def valid_number(value, low, high):
+            return type(value) in (int, float) and low <= value <= high and math.isfinite(value)
+
+        if not valid_number(temp, -273.15, 150):
+            return jsonify({"error": "Invalid 'temp'"}), 400
+        if not valid_number(hum, 0, 100):
+            return jsonify({"error": "Invalid 'hum'"}), 400
+        if lat is not None and not valid_number(lat, -90, 90):
+            return jsonify({"error": "Invalid 'lat'"}), 400
+        if lng is not None and not valid_number(lng, -180, 180):
+            return jsonify({"error": "Invalid 'lng'"}), 400
         temp_py, hum_py = float(temp), float(hum)
         lat_py = float(lat) if lat is not None else None
         lng_py = float(lng) if lng is not None else None
 
         # 2. --- Update History ---
-        current_hours = len(history) * SENSOR_INTERVAL_HOURS
+        current_hours = reading_count * SENSOR_INTERVAL_HOURS
+        reading_count += 1
         # RSL will be added after prediction
         current_reading = {'timestamp': timestamp_iso, 'hours': current_hours, 'temperature': temp_py, 'humidity': hum_py, 'rsl': None}
         history.append(current_reading)
@@ -151,8 +164,8 @@ def receive_data():
                 alert_log.append(current_alert_info)
             else: # Alert continues
                 # Update peak value if current temp is more extreme
-                if (alert_type == "High Temperature" and temp_py > current_alert_info['peak_value']) or \
-                   (alert_type == "Low Temperature" and temp_py < current_alert_info['peak_value']):
+                if current_alert_info['type'] == alert_type and ((alert_type == "High Temperature" and temp_py > current_alert_info['peak_value']) or \
+                   (alert_type == "Low Temperature" and temp_py < current_alert_info['peak_value'])):
                     current_alert_info['peak_value'] = temp_py
                 # If alert type changes mid-alert (e.g., high then low), end previous, start new
                 if current_alert_info['type'] != alert_type:
@@ -165,8 +178,7 @@ def receive_data():
             current_alert_info = None # Reset current alert tracking
 
         # Keep alert log size manageable (optional)
-        # MAX_ALERTS = 50
-        # if len(alert_log) > MAX_ALERTS: alert_log = alert_log[-MAX_ALERTS:]
+        if len(alert_log) > MAX_ALERTS: alert_log = alert_log[-MAX_ALERTS:]
 
 
         # 5. --- Calculate KPIs ---
@@ -205,7 +217,7 @@ def receive_data():
         print(f"❌ FATAL error in /api/data: {e}")
         traceback.print_exc()
         latest_data["status"] = "ERROR" # Set status to error
-        return jsonify({"error": f"Internal server error: {str(e)}"}), 500
+        return jsonify({"error": "Internal server error"}), 500
 
 # --- Endpoint for Frontend to get the latest status and KPIs ---
 @app.route('/api/status', methods=['GET'])
@@ -241,4 +253,4 @@ if __name__ == '__main__':
     print(f"   Local: http://127.0.0.1:5000")
     print(f"   Network: http://<Your-IP-Address>:5000")
     print("-----------------------------------------")
-    app.run(debug=True, host='0.0.0.0', port=5000, use_reloader=True)
+    app.run(debug=False, host='0.0.0.0', port=int(os.environ.get('PORT', '5000')))
